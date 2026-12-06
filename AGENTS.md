@@ -23,6 +23,12 @@ Si existe un workspace con AGENTS.md en los directorios padre, leerlo explícita
 - npm test permite comprobaciones puntuales; usar solo fixtures y dobles explícitos.
 - Las comparaciones con NestJS son de lectura; no alterar la implementación original.
 
+## Ramas y checks
+
+- `dev` es la rama de trabajo: `feat/*` y `fix/*` salen de `dev`; `release/X.Y.Z` va a `main`.
+- `dev` y `main` se actualizan por PR con merge commit y los checks `verify`, `branch-policy` y CodeRabbit. Sin push directo, force-push ni borrado.
+- Los PR no despliegan ni publican.
+
 ## Restricciones
 
 - Crear/borrar alojamientos exige integración real LodgingMedia; conservar 503 antes de escribir si falta.
@@ -30,3 +36,9 @@ Si existe un workspace con AGENTS.md en los directorios padre, leerlo explícita
 - Media recibe HTTP nativo sin envelope/base64; conservar límites multipart de 10/5 MiB y declarar su ingreso por separado.
 - No importar handlers ni inicializar clientes runtime desde CDK.
 - Las pruebas locales no habilitan rutas productivas ni acreditan R2/Resend/Atlas reales.
+
+## Releases
+
+- En `release/X.Y.Z`: actualizar la versión de la raíz y de los tres workspaces, sus dependencias `@modo-playa/*`, el lockfile y `packages/contracts/src/openapi.ts`; notas en la sección `## X.Y.Z` de `CHANGELOG.md` y `node scripts/release.mjs check release/X.Y.Z`.
+- `build-and-deploy.yml` publica el tag anotado y la GitHub Release mediante `release.yml`, solo después de desplegar y verificar; el reintento es ese mismo workflow desde `main`. No mueve tags ni duplica; `0.0.0` no se publica.
+- `sync-dev.yml` abre `fix/sync-main-<sha>` hacia `dev` con auto-merge. Requiere el secret `DEV_SYNC_PAT`; sin él falla e indica cómo abrir el PR a mano.

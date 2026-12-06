@@ -15,11 +15,18 @@ npm run prepare:access
 
 Para preparar una assembly, definir `DEPLOYMENT_BUCKET`, los roles exactos `HEALTH_ROLE_ARN`, `IDENTITY_ROLE_ARN`, `CATALOG_ROLE_ARN`, `MANAGEMENT_ROLE_ARN`, `MEDIA_ROLE_ARN` y la configuración pública de [DEVELOPMENT](DEVELOPMENT.es.md); ejecutar `npm run build` y `npm run synth`. `scripts/review-package.mjs` revisa rutas, orígenes, referencias y assets. `review_bundle.py` conserva manifest, metadata referenciada, templates, ZIP, lockfile y revisión con checksums; rechaza privados, symlinks, escapes y bytes alterados/faltantes.
 
-## Workflows manuales
+## Workflows
 
-CI mantiene el nombre estable `CI`; entrega exige un run CI push aprobado del SHA completo `reviewed_sha` exacto de `dev` en este repositorio. Package no tiene OIDC ni permisos de ejecución AWS.
+`ci.yml` (`Validate`, check `verify`) valida PR hacia `dev` y `main` y cada push a `dev`, sin credenciales.
 
-- `build-and-deploy.yml`: `deploy=false` por defecto; los jobs AWS también exigen la variable de repositorio `DELIVERY_ENABLED=true`, `DEPLOYMENT_APPROVED_SHA` coincidente, `NETWORK_REVIEWED=true` y `RECOVERY_REVIEWED=true` en environment `candidate`. Definir `PREPARE_ROLE_ARN`, `CLOUDFORMATION_ROLE_ARN` y las referencias no sensibles de synth como variables del repositorio; aprobación y flags de revisión pertenecen a `candidate`. Prepare publica la assembly revisada y crea changeset; execute revalida template, bytes ZIP y recibo vivo con un rol separado, sin rebuild ni synth.
+Al integrar en `main`, `build-and-deploy.yml` valida ese commit, empaqueta sin OIDC, prepara el changeset de la aplicación, lo ejecuta con un rol separado sin reconstruir, comprueba `GET https://$PUBLIC_DOMAIN_NAME/api/health` y recién entonces `release.yml` publica el tag y la GitHub Release. Si la aplicación no cambia no se ejecuta nada y se sigue con la verificación. El revisor de changesets rechaza remociones y reemplazos no demostrados: esos casos no se entregan solos.
+
+Los jobs AWS exigen la variable de repositorio `DELIVERY_ENABLED=true` y, en el environment `candidate`, `NETWORK_REVIEWED=true` y `RECOVERY_REVIEWED=true`. Sin `DELIVERY_ENABLED` solo se valida y empaqueta, y no hay release; el PR de la versión siguiente queda bloqueado hasta habilitar la entrega y relanzar desde `main`. El environment `candidate` tiene que admitir la rama `main`. Definir `PREPARE_ROLE_ARN`, `CLOUDFORMATION_ROLE_ARN` y las referencias no sensibles de synth como variables del repositorio.
+
+La ejecución manual desde `main` reintenta la entrega y la release; `deploy=false` solo empaqueta y `recover_empty_stack` habilita la recuperación descrita abajo.
+
+Fundación y parámetros quedan como operaciones manuales desde `dev`:
+
 - `foundation.yml`: `apply=false` por defecto; el job AWS también exige la variable de repositorio `FOUNDATION_ENABLED=true` y `FOUNDATION_APPROVED_SHA` coincidente en environment `foundation`. Package sintetiza sin OIDC y entrega el mismo template por artifact ID/checksum. El executor revisa destino, template y cambios no destructivos antes de ejecutar. Los inputs contienen IDs observados de API/distribución/OAC y flags explícitos de bootstrap temporal.
 
 Los gates de jobs deben ser variables de repositorio: las variables de environment están disponibles recién al iniciar el job ([alcance en GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#configuration-variable-precedence)).
