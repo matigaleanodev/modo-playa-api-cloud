@@ -81,7 +81,7 @@ jobs:
           test "$GITHUB_SHA" = "$REVIEWED_SHA"
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$REVIEWED_SHA&event=push&status=success&per_page=100" > ci-runs.json
           jq -e --arg sha "$REVIEWED_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .path == ".github/workflows/ci.yml" and .conclusion == "success" and .event == "push")] | length > 0' ci-runs.json
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm

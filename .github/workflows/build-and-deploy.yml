@@ -1,16 +1,17 @@
 name: build and deploy
 
+# Al integrar en main: valida el commit, empaqueta la aplicación, prepara el changeset con ese
+# assembly, lo ejecuta, verifica el servicio y publica la release. Fundación y parámetros siguen
+# siendo manuales. DELIVERY_ENABLED funciona como interruptor.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      reviewed_sha:
-        description: SHA completo de dev revisado para empaquetar
-        required: true
-        type: string
       deploy:
-        description: Ejecutar el despliegue candidato previamente autorizado
+        description: Desplegar además de empaquetar
         type: boolean
-        default: false
+        default: true
       recover_empty_stack:
         description: Recuperación explícita de ROLLBACK_COMPLETE sin recursos conservados
         type: boolean
@@ -57,40 +58,38 @@ env:
   PUBLIC_CERTIFICATE_ARN: ${{ vars.PUBLIC_CERTIFICATE_ARN }}
 
 jobs:
-  package:
-    if: github.repository == 'matigaleanodev/modo-playa-api-cloud' && github.ref == 'refs/heads/dev'
+  validate:
+    if: github.repository == 'matigaleanodev/modo-playa-api-cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  disabled:
+    needs: validate
+    if: vars.DELIVERY_ENABLED != 'true'
     runs-on: ubuntu-24.04
-    environment: candidate
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Informar que el despliegue está desactivado
+        run: echo "Sin despliegue ni release porque DELIVERY_ENABLED no vale true." >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    needs: validate
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
     outputs:
       artifact_id: ${{ steps.artifact.outputs.artifact-id }}
       checksum: ${{ steps.review.outputs.checksum }}
     steps:
-      - name: Require CI on this exact revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-        run: |
-          set -euo pipefail
-          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$GITHUB_SHA" = "$REVIEWED_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$REVIEWED_SHA&event=push&status=success&per_page=100" > ci-runs.json
-          jq -e --arg sha "$REVIEWED_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .path == ".github/workflows/ci.yml" and .conclusion == "success" and .event == "push")] | length > 0' ci-runs.json
       - name: Checkout reviewed revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify reviewed revision
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-        run: |
-          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$REVIEWED_SHA"
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -114,13 +113,16 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-delivery-${{ github.sha }}
+          overwrite: true
           include-hidden-files: true
           retention-days: 30
           path: delivery/
 
   prepare:
     needs: package
-    if: inputs.deploy && vars.DELIVERY_ENABLED == 'true' && github.repository == 'matigaleanodev/modo-playa-api-cloud' && github.ref == 'refs/heads/dev'
+    if: >-
+      !cancelled() && needs.package.result == 'success' && vars.DELIVERY_ENABLED == 'true' &&
+      (github.event_name == 'push' || inputs.deploy)
     runs-on: ubuntu-24.04
     environment: candidate
     timeout-minutes: 30
@@ -129,18 +131,16 @@ jobs:
       actions: read
       id-token: write
     outputs:
+      changed: ${{ steps.plan.outputs.changed }}
       stack: ${{ steps.plan.outputs.stack }}
       changeset: ${{ steps.plan.outputs.changeset }}
       digest: ${{ steps.plan.outputs.digest }}
     steps:
-      - name: Require authorization for this revision
+      - name: Require the standing environment reviews
         env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
-          APPROVED_SHA: ${{ vars.DEPLOYMENT_APPROVED_SHA }}
           NETWORK_REVIEWED: ${{ vars.NETWORK_REVIEWED }}
           RECOVERY_REVIEWED: ${{ vars.RECOVERY_REVIEWED }}
         run: |
-          test "$APPROVED_SHA" = "$REVIEWED_SHA"
           test "$NETWORK_REVIEWED" = true
           test "$RECOVERY_REVIEWED" = true
       - name: Checkout reviewed revision
@@ -148,7 +148,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -178,7 +178,7 @@ jobs:
         id: plan
         env:
           PIPELINE_ROLE_ARN: ${{ vars.PREPARE_ROLE_ARN }}
-          RECOVER_EMPTY_STACK: ${{ inputs.recover_empty_stack }}
+          RECOVER_EMPTY_STACK: ${{ inputs.recover_empty_stack || false }}
         run: |
           [[ "$PIPELINE_ROLE_ARN" =~ ^arn:aws:iam::650387442642:role/modo-playa-candidate-[a-zA-Z0-9_-]+$ ]]
           identity="$(aws sts get-caller-identity --region us-east-1 --output json)"
@@ -239,14 +239,22 @@ jobs:
           npm exec --workspace=@modo-playa/infrastructure -- cdk deploy --app ../../delivery/cdk.out ModoPlayaCandidate --role-arn "$CLOUDFORMATION_ROLE_ARN" --method prepare-change-set --change-set-name "$change_set" --parameters "OriginVerifyToken=$origin_token" --require-approval never --no-notices
           unset origin_token
           aws cloudformation describe-change-set --region us-east-1 --stack-name modo-playa-api-cloud-candidate --change-set-name "$change_set" > targets.json
+          # Sin cambios, el CLI deja el changeset en FAILED con ese motivo y termina bien.
+          if jq -e '.Status == "FAILED" and ((.StatusReason // "") | test("didn.t contain changes|No updates are to be performed"))' targets.json > /dev/null; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "La aplicación no cambia: no hay changeset para ejecutar." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           stack=$(jq -r .StackId targets.json)
           changeset=$(jq -r .ChangeSetId targets.json)
           digest=$(python3 scripts/review_changeset.py delivery/cdk.out "$stack" "$changeset" changeset-review.json)
+          echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "stack=$stack" >> "$GITHUB_OUTPUT"
           echo "changeset=$changeset" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Changeset revisado: $changeset; recibo: $digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain prepared change set receipt
+        if: steps.plan.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-plan-${{ github.run_id }}-${{ github.run_attempt }}
@@ -256,7 +264,8 @@ jobs:
 
   execute:
     needs: [package, prepare]
-    if: inputs.deploy && vars.DELIVERY_ENABLED == 'true' && github.ref == 'refs/heads/dev'
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     environment: candidate
     timeout-minutes: 30
@@ -273,7 +282,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - name: Restore the same reviewed assembly
@@ -318,3 +327,28 @@ jobs:
             result.json
           if-no-files-found: error
           retention-days: 30
+
+  smoke:
+    needs: [prepare, execute]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.execute.result == 'success' || needs.prepare.outputs.changed == 'false')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verificar health en el dominio público
+        run: |
+          set -euo pipefail
+          [[ "$PUBLIC_DOMAIN_NAME" =~ ^[a-z0-9.-]+$ ]]
+          body=$(curl --fail --silent --show-error --max-time 30 --retry 5 --retry-delay 10 \
+            --retry-all-errors "https://$PUBLIC_DOMAIN_NAME/api/health")
+          jq -e '.status == "ok"' <<< "$body"
+
+  release:
+    needs: smoke
+    if: ${{ !cancelled() && needs.smoke.result == 'success' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/release.yml
