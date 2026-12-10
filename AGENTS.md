@@ -26,7 +26,7 @@ Si existe un workspace con AGENTS.md en los directorios padre, leerlo explícita
 ## Ramas y checks
 
 - `dev` es la rama de trabajo: `feat/*` y `fix/*` salen de `dev`; `release/X.Y.Z` va a `main`.
-- `dev` y `main` se actualizan por PR con merge commit y los checks `verify`, `branch-policy` y CodeRabbit. Sin push directo, force-push ni borrado.
+- `dev` y `main` se actualizan por PR con merge commit y los checks `verify` y `branch-policy`. Sin push directo, force-push ni borrado.
 - Los PR no despliegan ni publican.
 
 ## Restricciones
